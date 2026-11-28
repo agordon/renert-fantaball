@@ -19,6 +19,18 @@ def roster_capacity(league: League) -> int:
     return len(roster_slots(sport_code(league), league.roster_config))
 
 
+def max_roster_size(league: League, athletes: list[Athlete], day: int | None = None) -> int:
+    """How many players a roster can legally hold: every non-IR slot, plus an IR slot only for an injured player to sit in.
+
+    (Counting IR as ordinary room let a team add a 14th healthy player who then had nowhere to go, which broke lineup saving.)
+    """
+    day = league.current_day if day is None else day
+    ir_cap = sum(int(c) for slot, c in league.roster_config if slot == "IR")
+    non_ir = sum(int(c) for slot, c in league.roster_config if slot != "IR")
+    injured = sum(1 for a in athletes if a.injury_status(day + 1) != "HEALTHY")
+    return non_ir + min(ir_cap, injured)
+
+
 def team_slots(team_id: int) -> list[RosterSlot]:
     return list(db.session.scalars(db.select(RosterSlot).where(RosterSlot.team_id == team_id)))
 

@@ -68,3 +68,13 @@ def test_bench_may_grow_into_a_starting_slot_nobody_can_fill():
     validate_lineup("nba", cfg, ok, ath, 1)
     with pytest.raises(RosterError):
         validate_lineup("nba", cfg, {1: "BN", 2: "BN", 3: "BN", 4: "BN", 5: "BN", 6: "PG"}, ath, 1)   # far too many on the bench
+
+
+def test_ir_slot_only_counts_as_room_for_an_injured_player():
+    from types import SimpleNamespace as NS
+    from fantaball.lineups import max_roster_size
+    league = NS(current_day=5, roster_config=[["PG", 1], ["C", 1], ["BN", 2], ["IR", 1]])
+    healthy = NS(injury_status=lambda d: "HEALTHY")
+    hurt = NS(injury_status=lambda d: "OUT")
+    assert max_roster_size(league, [healthy] * 4) == 4            # 5 slots, but IR cannot hold a healthy player
+    assert max_roster_size(league, [healthy] * 3 + [hurt]) == 5   # an injured player may use the IR slot

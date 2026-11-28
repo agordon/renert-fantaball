@@ -26,6 +26,16 @@ class Manager(db.Model):
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
+class UserAccount(db.Model):
+    """Username + password login for multi-user mode (see fantaball/auth_session.py). One account per Manager."""
+    __tablename__ = "user_accounts"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    manager_id: Mapped[int] = mapped_column(ForeignKey("managers.id"), unique=True)
+    username: Mapped[str] = mapped_column(Text, unique=True)       # stored lower-case
+    password_hash: Mapped[str] = mapped_column(Text)               # werkzeug salted hash, never the password
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
 class Sport(db.Model):
     __tablename__ = "sports"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -82,8 +92,12 @@ class Athlete(db.Model):
         return [p for p in (self.positions or "").split(",") if p]
 
     def injury_status(self, day: int) -> str:
-        """HEALTHY, DTD (out 3 days or fewer) or OUT on sim day `day`."""
-        if self.injury_start is None or not (self.injury_start <= day < self.injury_end):
+        """HEALTHY, DTD (out 3 days or fewer) or OUT on sim day `day`.
+
+        The window has no lower bound: a player on the injury report is hurt "now", and a league that is still catching up on
+        older days must not show him as healthy just because it is looking at an earlier day.
+        """
+        if self.injury_start is None or self.injury_end is None or day >= self.injury_end:
             return "HEALTHY"
         return "DTD" if (self.injury_end - self.injury_start) <= 3 else "OUT"
 
@@ -141,6 +155,22 @@ class GameStat(db.Model):
     provider_updated_at: Mapped[datetime | None]
     synced_at: Mapped[datetime | None]
     __table_args__ = (UniqueConstraint("athlete_id", "day"), UniqueConstraint("athlete_id", "pro_game_id"), Index("ix_game_stats_day", "day"))
+
+
+class PlayerSeasonStat(db.Model):
+    """A player's per-game averages for a COMPLETED earlier season (hardcoded seed: fantaball/nba/seed/*.json).
+
+    Used for preseason rankings and projections until the live provider has real games for the player. NULL = not reported.
+    """
+    __tablename__ = "player_season_stats"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    athlete_id: Mapped[int] = mapped_column(ForeignKey("athletes.id"), index=True)
+    season: Mapped[int]                                           # start year, e.g. 2025 = the 2025-26 season
+    gp: Mapped[int | None]
+    gs: Mapped[int | None]
+    avg: Mapped[dict] = mapped_column(db.JSON)                    # per-game averages by stat key (pts, reb, ast, ..., min)
+    source: Mapped[str | None] = mapped_column(Text)
+    __table_args__ = (UniqueConstraint("athlete_id", "season"),)
 
 
 class League(db.Model):

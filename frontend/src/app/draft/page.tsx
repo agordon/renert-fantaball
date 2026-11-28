@@ -37,15 +37,24 @@ function Inner() {
 
   const session = st?.session;
   const live = session?.status === "live";
+  // Other people draft too: refresh the room every few seconds while waiting for friends and during the draft (their joins and picks show up)
+  React.useEffect(() => {
+    if (session && session.status !== "live") return;
+    const t = setInterval(() => { if (!document.hidden) load(); }, 3000);
+    return () => clearInterval(t);
+  }, [session, load]);
+  const [invite, setInvite] = React.useState<string | null>(null);
+  React.useEffect(() => { if (!session) api<any>(`/leagues/${lid}`).then((d) => setInvite(d.invite_code)).catch(() => setInvite(null)); }, [session, lid]);
   const myTurn = live && session.on_clock_team_id === st.my_team_id;
   const onClock = st?.teams.find((t: any) => t.id === session?.on_clock_team_id);
 
   // Merge a light state (no player pool) into the full state
   const merge = (next: any) => setSt((cur: any) => ({ ...cur, ...next, pool: next.pool?.length ? next.pool : cur?.pool ?? [] }));
 
-  // Computer picks: one at a time so the board animates
+  // Computer picks: one at a time so the board animates. Only the commissioner's screen drives them, so several people in the room
+  // never race to make the same pick.
   React.useEffect(() => {
-    if (!live || myTurn || !onClock) return;
+    if (!live || myTurn || !onClock || !st?.is_commissioner) return;
     if (!onClock.is_bot && (secs ?? 1) > 0) return;       // a human's clock is still running
     const t = setTimeout(async () => {
       try { merge(await api(`/leagues/${lid}/draft/advance`, { method: "POST", body: {} })); } catch (e) { setError((e as Error).message); }
@@ -90,7 +99,16 @@ function Inner() {
         <Card>
           <div className="space-y-4">
             <p className="text-sm text-ink2">Snake draft · {st.num_teams} teams · {st.teams.length < st.num_teams ? `${st.num_teams - st.teams.length} open seats will be filled by computer managers` : "all seats filled"}. The draft order is randomized when you start.</p>
-            <div className="flex flex-wrap gap-2">{st.teams.map((t: any) => <Badge key={t.id} tone={t.is_me ? "teal" : "neutral"}>{t.name}{t.is_bot ? " (computer)" : ""}</Badge>)}</div>
+            {invite && (
+              <div className="flex flex-wrap items-center gap-2 rounded-md border border-line bg-panel2 p-2.5">
+                <span className="text-xs text-ink3">Invitation code for friends</span>
+                <code className="num text-base tracking-widest text-teal">{invite}</code>
+                <Button size="sm" onClick={() => navigator.clipboard?.writeText(invite)}>Copy</Button>
+                <span className="text-xs text-ink3">They sign in, open My Leagues, and enter it under Join.</span>
+              </div>)}
+            <div className="flex flex-wrap gap-2">{st.teams.map((t: any) => <Badge key={t.id} tone={t.is_me ? "teal" : "neutral"}>{t.name}{t.is_bot ? " (computer)" : ""}</Badge>)}
+              {Array.from({ length: Math.max(0, st.num_teams - st.teams.length) }).map((_, i) => <Badge key={`open${i}`} tone="amber">Open seat</Badge>)}</div>
+            <p className="text-xs text-ink3">{st.teams.filter((t: any) => !t.is_bot).length} of {st.num_teams} seats taken by people. A friend who joins takes over a computer seat.</p>
             {act.error && <ErrorBox message={act.error} />}
             {st.is_commissioner ? <StartForm onStart={(pick_seconds) => act.run(async () => { setSt(await api(`/leagues/${lid}/draft/start`, { method: "POST", body: { pick_seconds } })); await reload(); })} busy={act.busy} />
               : <p className="text-sm text-ink3">Waiting for the commissioner to start the draft.</p>}

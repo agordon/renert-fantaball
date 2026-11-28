@@ -67,11 +67,10 @@ def test_add_drop_ownership_rules(alice, league):
     _, others = alice.get(f"/api/leagues/{league}/players?status=owned&limit=200")
     owned_elsewhere = next(p for p in others["players"] if p["owner_team_id"] != t["team"]["id"])
     mine = t["players"][-1]
-    # the draft leaves the 14th (IR) spot open, so one add without a drop is legal...
-    extra = pool["players"][1]
-    assert alice.post(f"/api/leagues/{league}/add-drop", {"add_id": extra["id"]})[0] == 200
-    # ...after that the roster is full: adding without a drop is rejected
-    assert alice.post(f"/api/leagues/{league}/add-drop", {"add_id": fa["id"]})[0] == 409
+    # the IR slot only holds an injured player, so a roster that fills every other slot is full, so adding without a drop is rejected
+    assert t["roster_limit"] == len(t["players"])
+    s, err = alice.post(f"/api/leagues/{league}/add-drop", {"add_id": fa["id"]})
+    assert s == 409 and "full" in str(err).lower()
     t = team(alice, league)
     mine = t["players"][-1]
     # cannot add a player another team owns
@@ -152,3 +151,35 @@ def test_origin_and_content_type_checks(flask_app, local):
     assert r.status_code == 200
     assert r.headers["Access-Control-Allow-Origin"] == "http://localhost:3000"
     assert local.patch("/api/me", {"display_name": "<>"})[0] == 400
+
+
+def test_commissioner_can_delete_a_league_and_everything_in_it(alice, bob, league):
+    from root import db
+    from models.fantasy import DraftPick, FantasyTeam, League, RosterSlot
+    assert bob.post("/api/leagues/join", {"code": alice.get(f"/api/leagues/{league}")[1]["invite_code"]})[0] in (200, 409)
+    assert bob.post(f"/api/leagues/{league}/add-drop", {})[0] != 500
+    assert bob.get(f"/api/leagues/{league}")[0] in (200, 403)
+    s, _ = bob.get(f"/api/leagues/{league}")
+    if s == 200:                                                           # a member who is not the commissioner may not delete it
+        assert bob.c.delete(f"/api/leagues/{league}", headers=bob.headers).status_code == 403
+    with alice.c.application.app_context():
+        r = alice.c.delete(f"/api/leagues/{league}", headers=alice.headers)
+        assert r.status_code == 200 and r.get_json()["deleted"] == league
+        assert db.session.get(League, league) is None
+        for model in (FantasyTeam, RosterSlot):
+            assert db.session.scalar(db.select(db.func.count(model.id)).where(model.league_id == league)) == 0
+    assert alice.get(f"/api/leagues/{league}")[0] == 404
+    assert alice.c.delete(f"/api/leagues/{league}", headers=alice.headers).status_code == 404
+
+
+def test_league_can_wait_for_friends_before_computers_fill_the_seats(alice, bob, nba_data):
+    s, lg = alice.post("/api/leagues", {"sport": "nba", "name": "Friends Only", "num_teams": 4, "fill_bots": False, "roster_config": [["PG", 1], ["SG", 1], ["SF", 1], ["PF", 1], ["C", 1], ["G", 1], ["F", 1], ["UTIL", 1], ["BN", 2], ["IR", 1]]})
+    assert s == 201
+    detail = alice.get(f"/api/leagues/{lg['id']}")[1]
+    assert len(detail["teams"]) == 1 and detail["open_seats"] == 3 and not detail["teams"][0]["is_bot"]
+    assert bob.post("/api/leagues/join", {"code": detail["invite_code"]})[0] == 200
+    detail = alice.get(f"/api/leagues/{lg['id']}")[1]
+    assert len(detail["teams"]) == 2 and not any(t["is_bot"] for t in detail["teams"])
+    assert alice.post(f"/api/leagues/{lg['id']}/draft/start", {})[0] == 200          # computers fill the two empty seats now
+    teams = alice.get(f"/api/leagues/{lg['id']}")[1]["teams"]
+    assert len(teams) == 4 and sum(t["is_bot"] for t in teams) == 2

@@ -1,10 +1,11 @@
 "use client";
 import * as React from "react";
-import { api } from "@/lib/api";
+import { api, ApiError, setToken, SIGNED_OUT_EVENT } from "@/lib/api";
 import type { LeagueSummary, Me } from "@/lib/types";
 
 type Ctx = {
   me: Me | null; leagues: LeagueSummary[]; league: LeagueSummary | null; loading: boolean; error: string | null;
+  needsLogin: boolean; signOut: () => void;
   setLeagueId: (id: number) => void; reload: () => Promise<void>;
 };
 const C = React.createContext<Ctx>(null as unknown as Ctx);
@@ -16,20 +17,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [leagueId, setId] = React.useState<number | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
+  const [needsLogin, setNeedsLogin] = React.useState(false);
 
   const reload = React.useCallback(async () => {
     try {
       const [m, l] = await Promise.all([api<Me>("/me"), api<LeagueSummary[]>("/leagues")]);
-      setMe(m); setLeagues(l); setError(null);
+      setMe(m); setLeagues(l); setError(null); setNeedsLogin(false);
       const stored = Number(localStorage.getItem("fb.league"));
       setId((cur) => (cur && l.some((x) => x.id === cur) ? cur : l.some((x) => x.id === stored) ? stored : l[0]?.id ?? null));
-    } catch (e) { setError((e as Error).message); } finally { setLoading(false); }
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) { setMe(null); setLeagues([]); setNeedsLogin(true); setError(null); }   // not signed in (multi-user mode)
+      else setError((e as Error).message);
+    } finally { setLoading(false); }
   }, []);
   React.useEffect(() => { reload(); }, [reload]);
+  const signOut = React.useCallback(() => { setToken(null); setMe(null); setLeagues([]); setId(null); setNeedsLogin(true); }, []);
+  React.useEffect(() => { window.addEventListener(SIGNED_OUT_EVENT, signOut); return () => window.removeEventListener(SIGNED_OUT_EVENT, signOut); }, [signOut]);
 
   const setLeagueId = (id: number) => { localStorage.setItem("fb.league", String(id)); setId(id); };
   const league = leagues.find((l) => l.id === leagueId) ?? null;
-  return <C.Provider value={{ me, leagues, league, loading, error, setLeagueId, reload }}>{children}</C.Provider>;
+  return <C.Provider value={{ me, leagues, league, loading, error, needsLogin, signOut, setLeagueId, reload }}>{children}</C.Provider>;
 }
 
 /** Fetch helper bound to the current league; reloads when the league or its sim day/status changes. */

@@ -4,6 +4,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, copyFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import net from "node:net";
+import os from "node:os";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -29,7 +30,7 @@ const portBusy = (port) => new Promise((res) => {
   s.on("error", () => res(false));
 });
 
-async function serve(extraEnv, frontendArgs) {
+async function serve(extraEnv, frontendArgs, host = "127.0.0.1", banner) {
   for (const port of [5010, 3000]) {
     if (await portBusy(port)) {
       console.error(`
@@ -38,10 +39,10 @@ Port ${port} is already in use by another program (maybe an old dev server). Clo
     }
   }
   const procs = [
-    spawn(python, ["-m", "flask", "--app", "app", "run", "--host", "127.0.0.1", "--port", "5010"], { cwd: root, stdio: "inherit", env: { ...process.env, ...extraEnv } }),
+    spawn(python, ["-m", "flask", "--app", "app", "run", "--host", host, "--port", "5010"], { cwd: root, stdio: "inherit", env: { ...process.env, ...extraEnv } }),
     spawn(npm, ["run", ...frontendArgs], { cwd: frontend, stdio: "inherit", shell: win }),
   ];
-  console.log("\nFantaBall app: http://localhost:3000  (the API on :5010 has no pages - always use :3000)  Ctrl+C to stop\n");
+  console.log(banner ?? "\nFantaBall app: http://localhost:3000  (the API on :5010 has no pages - always use :3000)  Ctrl+C to stop\n");
   setTimeout(() => {
     const url = "http://localhost:3000";
     if (win) spawn("cmd", ["/c", "start", "", url], { stdio: "ignore" });
@@ -59,6 +60,20 @@ else if (mode === "prod") {
   const b = run(npm, ["run", "build"], { cwd: frontend });
   if (b.status) process.exit(b.status);
   await serve({ FLASK_DEBUG: "false" }, ["start"]);
+} else if (mode === "lan") {
+  // Multi-user on the local network: everyone on the same Wi-Fi opens http://<this computer>:3000 and signs in. Debug is OFF
+  // (the debugger would be remotely exploitable) and the dev "everyone is john.doe" login is replaced by real sign-in.
+  const b = run(npm, ["run", "build"], { cwd: frontend });
+  if (b.status) process.exit(b.status);
+  const addrs = Object.values(os.networkInterfaces()).flat().filter((i) => i && i.family === "IPv4" && !i.internal).map((i) => i.address);
+  const banner = `
+FantaBall is open to your network. Ctrl+C to stop.
+  Share with people on the same Wi-Fi:  ${addrs.map((a) => `http://${a}:3000`).join("   ") || "(no network address found)"}
+  Everyone creates their own username + password on the sign-in page ("Create account").
+  You (this computer):                  http://localhost:3000
+`;
+  await serve({ FLASK_DEBUG: "false", FLASK_AUTH_MODE: "login", FLASK_JWT_AUTH_DUMMY_USER_IF_NO_PROXY: "false", FLASK_CORS_ALLOW_LAN: "true" },
+    ["start", "--", "-H", "0.0.0.0"], "0.0.0.0", banner);
 } else if (mode === "test") {
   const r = run(python, ["-m", "pytest", "tests", "-q"], { cwd: root });
   const t = run(npm, ["run", "build"], { cwd: frontend });
@@ -67,4 +82,4 @@ else if (mode === "prod") {
   // npm run sync | sync:daily | sync:status ...  ->  python -m flask --app app nba <command>
   const r = run(python, ["-m", "flask", "--app", "app", "nba", ...process.argv.slice(3)], { cwd: root });
   process.exit(r.status ?? 1);
-} else { console.log("Usage: npm run <setup|dev|prod|test|sync|sync:daily|sync:status>"); process.exit(1); }
+} else { console.log("Usage: npm run <setup|dev|prod|lan|test|sync|sync:daily|sync:status>"); process.exit(1); }

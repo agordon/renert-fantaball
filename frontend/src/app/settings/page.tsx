@@ -53,8 +53,8 @@ function LeagueSettings() {
             <code className="num flex-1 text-base tracking-widest text-teal">{data.invite_code}</code>
             <Button size="sm" onClick={() => navigator.clipboard?.writeText(data.invite_code)}><Copy className="h-3 w-3" />Copy</Button></div>
           <div><div className="mb-1 text-xs font-semibold uppercase tracking-wider text-ink3">Scoring rules (points per stat)</div>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">{Object.entries(data.stat_labels).filter(([k]) => k in rules).map(([k, l]) => (
-              <label key={k} className="text-xs text-ink3">{l as string}<Input type="number" step="0.1" disabled={!editable} value={rules[k]} onChange={(e) => setRules({ ...rules, [k]: Number(e.target.value) })} className="num mt-1" /></label>))}</div></div>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">{Object.entries(data.stat_labels).filter(([k]) => k !== "min" && (k in rules || editable)).map(([k, l]) => (
+              <label key={k} className="text-xs text-ink3">{l as string}<Input type="number" step="0.1" disabled={!editable} value={rules[k] ?? 0} onChange={(e) => setRules({ ...rules, [k]: Number(e.target.value) })} className="num mt-1" /></label>))}</div></div>
           <div><div className="mb-1 text-xs font-semibold uppercase tracking-wider text-ink3">Roster</div>
             <div className="flex flex-wrap gap-1">{data.roster_config.map(([s, c]: [string, number]) => <Badge key={s} tone={s === "BN" || s === "IR" ? "neutral" : "teal"}>{c} × {s}</Badge>)}</div></div>
           {save.error && <ErrorBox message={save.error} />}

@@ -11,7 +11,7 @@ import random
 from datetime import timedelta
 
 from root import db
-from models.fantasy import Athlete, DraftPick, DraftQueueItem, DraftSession, FantasyTeam, League, RosterSlot, utcnow
+from models.fantasy import Athlete, DraftPick, DraftQueueItem, DraftSession, FantasyTeam, League, RosterSlot, ScoringRuleSet, utcnow
 from fantaball import stats as stats_svc
 from fantaball.errors import bad_request, conflict, forbidden, not_found
 from fantaball.pool import pool_filter, pool_query
@@ -138,10 +138,39 @@ def complete_draft(league: League, session: DraftSession):
     session.status = "complete"
     session.pick_deadline = None
     league.status = "active"
-    league.current_day = day
-    # A league drafted mid-season starts scoring TOMORROW (current_day = today's day number) in the current week.
-    generate_schedule(league, first_week=stats_svc.week_of_day(day + 1, SPORTS[league.sport.code]["days_per_week"]) if day else 1)
+    _start_season_midweek(league, day)
     log_activity(league.id, "draft", "The draft is complete - the season is ready to start")
+
+
+def _start_season_midweek(league: League, today_day: int):
+    """Activate scoring for a league whose draft finishes at any point of the season.
+
+    Points the drafted players already earned EARLIER IN THE CURRENT WEEK count for their new teams: those completed days are
+    replayed (with the lineups just set) before the league goes live, and every later day is added by the daily sync as it
+    completes. Earlier weeks are not scored. Before the season starts everything simply begins at day 1.
+    """
+    dpw = SPORTS[league.sport.code]["days_per_week"]
+    first_week = stats_svc.week_of_day(today_day, dpw) if today_day else 1       # the week we are in right now
+    week_start, _ = stats_svc.week_bounds(first_week, dpw)
+    generate_schedule(league, first_week=first_week)
+    league.current_day = week_start - 1                                         # scoring begins at the start of this week
+    db.session.flush()
+    replay_completed_days(league, week_start, first_week)
+
+
+def replay_completed_days(league: League, week_start: int, week: int) -> int:
+    """Score every completed day from `week_start` on for the league's current rosters (points earned earlier this week count).
+    Returns the last day scored. Later days are added by the daily sync as they complete."""
+    from fantaball import league_scoring
+    from fantaball.nba import league_sync, scoring_service
+    sport = league.sport
+    done = league_sync.completed_through_day(sport, week_start)
+    if done >= week_start:
+        scoring_service.recalculate(sport, rulesets=[db.session.get(ScoringRuleSet, league.scoring.ruleset_id)])    # points for THIS league's rules exist for those days
+        while league.current_day < done:
+            league_scoring.advance_day(league, backfill=True)
+        log_activity(league.id, "draft", f"Points from earlier this week (through day {done}) were added to each team's week {week} total", done)
+    return max(league.current_day, week_start - 1)
 
 
 # ---------------------------------------------------------------------------------------------

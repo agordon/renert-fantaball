@@ -145,3 +145,19 @@ records, add it to `PLAYABLE_SPORTS`. Scoring, drafting, trades and the UI read 
   SQLAlchemy then uses its pure-Python code.
 * *Auth*: uses the school JWT/OAuth2-Proxy manager (`flask_jwt_auth_manager.py`, not modified; it does not verify signatures,
   so keep `FLASK_JWT_AUTH_DUMMY_USER_IF_NO_PROXY=false` in production and run only behind the proxy).
+
+
+## Playing with other people (same Wi-Fi)
+
+1. Stop `npm run dev`, then run **`npm run lan`**. It builds the app, opens it to your network and prints the addresses to share
+   (e.g. `http://192.168.1.20:3000`). Allow incoming connections if macOS asks.
+2. Everyone opens that address on their own device, picks **Create account** and chooses a username (3-20 letters, numbers, underscore)
+   and a password (8+ characters). Each person gets their own account and team; passwords are stored salted and hashed.
+3. Create a league, share its **invitation code** (Settings page), and friends join from *My Leagues -> Join*. Computer managers
+   fill any seat nobody takes; a person who joins takes over a computer seat. Start the draft when everyone is in.
+
+In this mode the dev "everyone is john.doe" login is off, debug is off, and only tokens the server signed identify a user. Failed
+logins are throttled. To get a login for an existing account (keeping its leagues), run
+use `.venv/bin/python -m flask --app app users create --username you --email john.doe@example.com`
+(it asks for the password). Optional `.env` keys: `FLASK_REGISTRATION_OPEN=false` (no new sign-ups), `FLASK_AUTH_SECRET` (session signing key;
+generated into `instance/` if unset), `FLASK_ADMIN_EMAILS` (administrators; new sign-ups are never administrators).

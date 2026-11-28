@@ -291,3 +291,29 @@ def power_rankings(league: League) -> list[dict]:
 
 def log_activity(league_id: int, kind: str, message: str, day: int = 0):
     db.session.add(Activity(league_id=league_id, kind=kind, message=message, day=day))
+
+
+def delete_league(manager: Manager, league: League, is_admin: bool = False):
+    """Permanently remove a league and everything that belongs to it (teams, drafts, rosters, scores, trades, activity).
+
+    Only the commissioner (or an administrator) may do this. Players, teams and stats are shared data and are never touched.
+    """
+    if league.commissioner_id != manager.id and not is_admin:
+        raise forbidden("Only the commissioner can delete this league")
+    lid = league.id
+    teams = "(SELECT id FROM fantasy_teams WHERE league_id = :l)"
+    sessions = "(SELECT id FROM draft_sessions WHERE league_id = :l)"
+    offers = "(SELECT id FROM trade_offers WHERE league_id = :l)"
+    steps = [f"DELETE FROM draft_picks WHERE session_id IN {sessions}", f"DELETE FROM draft_queue WHERE team_id IN {teams}",
+             f"DELETE FROM trade_items WHERE offer_id IN {offers}"]
+    steps += [f"DELETE FROM {t} WHERE league_id = :l" for t in (
+        "team_period_scores", "daily_scores", "matchups", "roster_slots", "player_transactions", "trade_offers", "waiver_claims",
+        "league_activity", "draft_sessions", "fantasy_teams", "scoring_configs", "leagues")]
+    steps[-1] = "DELETE FROM leagues WHERE id = :l"
+    try:
+        for sql in steps:
+            db.session.execute(db.text(sql), {"l": lid})
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        raise

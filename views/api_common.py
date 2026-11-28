@@ -20,11 +20,24 @@ def allowed_origins() -> list[str]:
     return origins if isinstance(origins, list) else [origins]
 
 
+_PRIVATE_HOST = re.compile(r"^(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|[a-z0-9-]+\.local)$", re.I)
+
+
+def origin_allowed(origin: str) -> bool:
+    """Listed origins, plus (FLASK_CORS_ALLOW_LAN=true) any page served from a private-network address, so classmates on the same Wi-Fi can use the app."""
+    if origin in allowed_origins():
+        return True
+    if str(current_app.config.get("CORS_ALLOW_LAN", "")).lower() in ("1", "true", "yes"):
+        m = re.match(r"^https?://([^/:]+)(:\d+)?$", origin)
+        return bool(m and _PRIVATE_HOST.match(m.group(1)))
+    return False
+
+
 @app.after_request
 def _cors(resp):
     if request.path.startswith("/api/"):
         origin = request.headers.get("Origin")
-        if origin and origin in allowed_origins():
+        if origin and origin_allowed(origin):
             resp.headers["Access-Control-Allow-Origin"] = origin
             resp.headers["Access-Control-Allow-Credentials"] = "true"
             resp.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
@@ -77,7 +90,7 @@ def api(rule: str, methods=("GET",)):
         def wrapper(*args, **kwargs):
             if request.method in MUTATING:
                 origin = request.headers.get("Origin")
-                if origin and origin not in allowed_origins() and origin.split("://", 1)[-1] != request.host:
+                if origin and not origin_allowed(origin) and origin.split("://", 1)[-1] != request.host:
                     raise ApiError("Origin not allowed", 403)
                 if request.content_length and not request.is_json:
                     raise ApiError("Content-Type must be application/json", 415)
@@ -183,8 +196,14 @@ class AthleteContext:
             games_week=stats_svc.games_in_window(self.sport_id, a.pro_team_id, self.week_first, self.week_last),
             games_left_week=stats_svc.games_in_window(self.sport_id, a.pro_team_id, max(self.week_first, self.day + 1), self.week_last),
             recent=[r["fp"] for r in s["recent"]], data_source=self.sport.data_source,
-            height=a.height, weight=a.weight, active=a.active,
+            height=a.height, weight=a.weight, active=a.active, photo=headshot_url(a),
         )
+
+
+def headshot_url(a: Athlete) -> str | None:
+    """NBA.com's public headshot for the player (loaded by the visitor's browser), or None when we do not know his NBA id."""
+    nid = (a.meta or {}).get("nba_id")
+    return f"https://cdn.nba.com/headshots/nba/latest/1040x760/{int(nid)}.png" if nid else None
 
 
 def sport_day(sport) -> int:

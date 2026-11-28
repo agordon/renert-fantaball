@@ -6,7 +6,7 @@ import { useApiData, useApp } from "@/lib/league-context";
 import type { SportInfo } from "@/lib/api-types";
 import { api } from "@/lib/api";
 import type { Player } from "@/lib/types";
-import { Badge, Button, Card, Empty, ErrorBox, InjuryBadge, Input, Modal, PageHeader, PosBadge, DataBadge, Select, Sparkline, Spinner } from "@/components/ui";
+import { Avatar, Badge, Button, Card, Empty, ErrorBox, InjuryBadge, Input, Modal, PageHeader, PosBadge, DataBadge, Select, Sparkline, Spinner } from "@/components/ui";
 import { AddPlayerModal, PlayerProfile } from "@/components/player-modals";
 import { cn, fmt } from "@/lib/utils";
 
@@ -47,6 +47,7 @@ function Inner({ sport, sportChoices, onSport }: { sport?: string; sportChoices?
   const [pos, setPos] = React.useState("");
   const [team, setTeam] = React.useState("");
   const [status, setStatus] = React.useState("all");
+  const [injury, setInjury] = React.useState("");
   const [sort, setSort] = React.useState("proj");
   const [dir, setDir] = React.useState<"asc" | "desc">("desc");
   const [page, setPage] = React.useState(0);
@@ -56,13 +57,13 @@ function Inner({ sport, sportChoices, onSport }: { sport?: string; sportChoices?
   const [comparing, setComparing] = React.useState(false);
 
   React.useEffect(() => { const t = setTimeout(() => { setDq(q); setPage(0); }, 250); return () => clearTimeout(t); }, [q]);
-  const qs = new URLSearchParams({ search: dq, pos, team, status, sort, dir, limit: String(PAGE), offset: String(page * PAGE) }).toString();
+  const qs = new URLSearchParams({ search: dq, pos, team, status, ...(injury ? { injury } : {}), sort, dir, limit: String(PAGE), offset: String(page * PAGE) }).toString();
   const path = league ? `/leagues/${league.id}/players?${qs}` : `/data/players?sport=${sport}&${qs}`;
   const { data, error, loading, reload } = useApiData<any>(path, [league?.current_day]);
 
   if (error) return <ErrorBox message={error} onRetry={reload} />;
   const labels: Record<string, string> = data?.stat_labels ?? {};
-  const statCols = Object.keys(labels).filter((k) => k !== "min").slice(0, 7);
+  const statCols = Object.keys(labels).filter((k) => k !== "min").slice(0, 9);
   const toggleSort = (k: string) => { if (sort === k) setDir(dir === "desc" ? "asc" : "desc"); else { setSort(k); setDir(k === "rank" || k === "name" ? "asc" : "desc"); } setPage(0); };
   const Th = ({ k, children, left }: { k: string; children: React.ReactNode; left?: boolean }) => (
     <th scope="col" aria-sort={sort === k ? (dir === "desc" ? "descending" : "ascending") : "none"} className={cn("whitespace-nowrap p-2 font-medium", left ? "text-left" : "text-right")}>
@@ -82,6 +83,7 @@ function Inner({ sport, sportChoices, onSport }: { sport?: string; sportChoices?
               {sportChoices.map((c) => <option key={c.code} value={c.code}>{c.name}</option>)}</Select>)}
           <Select aria-label="Position" value={pos} onChange={(e) => { setPos(e.target.value); setPage(0); }}><option value="">All positions</option>{(data?.positions ?? []).map((p: string) => <option key={p}>{p}</option>)}</Select>
           <Select aria-label="Pro team" value={team} onChange={(e) => { setTeam(e.target.value); setPage(0); }}><option value="">All teams</option>{(data?.teams ?? []).map((t: any) => <option key={t.abbr} value={t.abbr}>{t.abbr} · {t.name}</option>)}</Select>
+          <Select aria-label="Injury status" value={injury} onChange={(e) => { setInjury(e.target.value); setPage(0); }}><option value="">Any health</option><option value="injured">Injured only</option><option value="healthy">Healthy only</option></Select>
           <Select aria-label="Availability" value={status} onChange={(e) => { setStatus(e.target.value); setPage(0); }}>
             {league ? <><option value="all">All players</option><option value="available">Free agents</option><option value="owned">Owned</option><option value="mine">My players</option></> : <option value="all">All players</option>}</Select>
         </div>
@@ -100,8 +102,8 @@ function Inner({ sport, sportChoices, onSport }: { sport?: string; sportChoices?
                   <tr key={p.id} className="border-b border-line/60 hover:bg-panel2/60">
                     <td className="p-2"><input type="checkbox" aria-label={`Compare ${p.name}`} checked={picked.includes(p.id)} disabled={!picked.includes(p.id) && picked.length >= 4}
                       onChange={(e) => setPicked(e.target.checked ? [...picked, p.id] : picked.filter((x) => x !== p.id))} className="accent-teal" /></td>
-                    <td className="p-2"><button className="text-left font-medium hover:text-teal" onClick={() => setProfile(p.id)}>{p.name}</button>
-                      <div className="flex items-center text-[11px] text-ink3"><PosBadge positions={p.positions} /><span className="mx-1">·</span>{p.team}<InjuryBadge status={p.injury} /></div></td>
+                    <td className="p-2"><div className="flex items-center gap-2"><Avatar name={p.name} photo={p.photo} size={34} /><div><button className="text-left font-medium hover:text-teal" onClick={() => setProfile(p.id)}>{p.name}</button>
+                      <div className="flex items-center text-[11px] text-ink3"><PosBadge positions={p.positions} /><span className="mx-1">·</span>{p.team}<InjuryBadge status={p.injury} /></div></div></div></td>
                     <td className="num p-2 text-right text-ink2">{p.age ?? "-"}</td>
                     <td className="num p-2 text-right text-ink2">{p.games_week}</td>
                     <td className="num p-2 text-right text-ink2">{p.gp}</td>

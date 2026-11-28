@@ -11,7 +11,7 @@ SPORTS = {
         # Per-game stat keys and display labels
         "stats": {
             "min": "MIN", "pts": "PTS", "reb": "REB", "ast": "AST",
-            "stl": "STL", "blk": "BLK", "tov": "TO", "fg3m": "3PM",
+            "stl": "STL", "blk": "BLK", "tov": "TO", "fg3m": "3PM", "fgm": "FGM", "ftm": "FTM",
         },
         "default_scoring": {"pts": 1.0, "reb": 1.2, "ast": 1.5, "stl": 3.0, "blk": 3.0, "tov": -1.0, "fg3m": 0.5},
         # (slot, count) in display order. BN = bench, IR = injured reserve

@@ -82,10 +82,13 @@ def test_real_league_scores_use_imported_stats_and_totals_add_up(real_league, al
     lid, provider = real_league
     lg = db.session.get(League, lid)
     assert lg.sport.data_source == "mock" and lg.scoring.ruleset_id is not None
-    assert lg.current_day == 8 and lg.first_week == 1                                 # drafted on day 6; scored days 7 and 8 since
+    assert lg.current_day == 8 and lg.first_week == 1                                 # drafted on day 6 (mid week 1); days 7 and 8 were added by the sync since
     rules = lg.scoring.rules
     rows = db.session.scalars(db.select(DailyScore).where(DailyScore.league_id == lid)).all()
-    assert rows and {r.day for r in rows} <= {7, 8}                                    # days before the draft were never scored for this league
+    days_scored = {r.day for r in rows}
+    assert rows and days_scored <= set(range(1, 9))
+    assert min(days_scored) < 6                                                        # points earned earlier in the week, BEFORE the draft, count for the drafted teams
+    assert {7, 8} <= days_scored                                                       # and the days since the draft were added as they completed
     from models.fantasy import GameStat
     for r in rows:
         stat = db.session.scalar(db.select(GameStat).where(GameStat.athlete_id == r.athlete_id, GameStat.day == r.day))

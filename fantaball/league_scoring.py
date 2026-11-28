@@ -27,7 +27,9 @@ def _day_points(league: League, day: int) -> dict[int, float]:
     return scoring_service.points_for_day(league.scoring.ruleset_id, day)
 
 
-def advance_day(league: League) -> dict:
+def advance_day(league: League, backfill: bool = False) -> dict:
+    """Score the next day. `backfill=True` replays an already-played day for a league that just finished drafting (no computer
+    waiver moves on past days)."""
     sport = SPORTS[league.sport.code]
     if league.status != "active":
         raise conflict("The season has not started yet")
@@ -38,7 +40,7 @@ def advance_day(league: League) -> dict:
 
     teams = teams_of(league.id)
     for team in teams:
-        if team.is_bot:
+        if team.is_bot and not backfill:
             _bot_waiver_move(league, team, day)
         if team.is_bot or team.auto_lineup:
             auto_set_lineup(league, team)
