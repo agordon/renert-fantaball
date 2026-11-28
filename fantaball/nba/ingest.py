@@ -94,8 +94,9 @@ def purge_sport_data(sport: Sport):
     """Delete all imported rows for the real-data sport (dev tool for switching providers). Refuses if leagues exist."""
     if db.session.scalar(db.select(db.func.count(League.id)).where(League.sport_id == sport.id)):
         raise IngestError("Leagues already use this data - purge is not allowed.", 409)
-    from models.fantasy import PlayerFantasyScore
+    from models.fantasy import PlayerFantasyScore, PlayerSeasonStat
     aid = db.select(Athlete.id).where(Athlete.sport_id == sport.id)
+    db.session.execute(db.delete(PlayerSeasonStat).where(PlayerSeasonStat.athlete_id.in_(aid)))
     db.session.execute(db.delete(PlayerFantasyScore).where(PlayerFantasyScore.athlete_id.in_(aid)))
     db.session.execute(db.delete(GameStat).where(GameStat.athlete_id.in_(aid)))
     db.session.execute(db.delete(ProGame).where(ProGame.sport_id == sport.id))
@@ -133,7 +134,7 @@ def sync_teams_and_players(provider: NBADataProvider, sport: Sport, counts: Coun
     if not provider.supports_rosters:       # players are created from box scores (see sync_stats)
         recompute_ranks(sport)
         return f"{len(team_by_pid)} teams (this provider cannot list players: they are added from box scores)"
-    athletes = {a.provider_id: a for a in db.session.scalars(db.select(Athlete).where(Athlete.sport_id == sport.id, Athlete.provider == provider.name))}
+    athletes = athlete_index(sport, provider.name)
     seen: set[int] = set()
     for team_pid, team in team_by_pid.items():
         batch = list(provider.players([team_pid]))              # a failure here aborts before touching this team's rows
@@ -154,6 +155,16 @@ def sync_teams_and_players(provider: NBADataProvider, sport: Sport, counts: Coun
     return f"{len(team_by_pid)} teams, {len(seen)} players"
 
 
+def athlete_index(sport: Sport, provider_name: str) -> dict:
+    """{provider id: Athlete}, including the alternative ids a merged duplicate was known by."""
+    out = {}
+    for a in db.session.scalars(db.select(Athlete).where(Athlete.sport_id == sport.id, Athlete.provider == provider_name)):
+        out[a.provider_id] = a
+        for alt in (a.meta or {}).get("alt_provider_ids", []):
+            out.setdefault(alt, a)
+    return out
+
+
 def _positions_authoritative(rec) -> bool:
     """Roster-style sources (BALLDONTLIE) state a player's position; box-score discovery (Highlightly) only fills gaps."""
     return bool(rec.meta and rec.meta.get("roster"))
@@ -164,6 +175,8 @@ def _upsert_player(sport, provider_name, rec, team, athletes, counts, now):
     values = dict(name=name, first_name=rec.first_name, last_name=rec.last_name, positions=map_position(rec.position), provider_position=rec.position,
                   height=rec.height, weight=rec.weight, pro_team_id=team.id, meta=rec.meta or None, active=True)
     a = athletes.get(rec.provider_id)
+    if a is not None and rec.meta:          # merge, never replace: the stored meta also holds alias ids and the seed id
+        values["meta"] = {**(a.meta or {}), **rec.meta}
     if a is not None:                       # never erase information a later response happens not to repeat
         for keep in ("positions", "provider_position", "height", "weight", "meta"):
             if not values[keep]:
@@ -173,6 +186,18 @@ def _upsert_player(sport, provider_name, rec, team, athletes, counts, now):
             values.pop("positions", None)
             values.pop("provider_position", None)
     if a is None:
+        from fantaball.nba.seed import adopt_seed_athlete      # already known from last season's seed? then it is the same player
+        a = adopt_seed_athlete(sport, name, provider_name, rec.provider_id, team.id)
+        if a is not None:
+            for keep in ("positions", "provider_position"):
+                if a.positions:
+                    values.pop(keep, None)
+            values.pop("meta", None)                           # keeps the alias ids / seed id already stored
+            _apply(a, **values)
+            a.synced_at = now
+            athletes[rec.provider_id] = a
+            counts.updated += 1
+            return a
         a = Athlete(sport_id=sport.id, provider=provider_name, provider_id=rec.provider_id, rank=1_000_000, age=None, synced_at=now, **values)
         db.session.add(a)
         athletes[rec.provider_id] = a
@@ -183,6 +208,24 @@ def _upsert_player(sport, provider_name, rec, team, athletes, counts, now):
     else:
         counts.skipped += 1
     return a
+
+
+PRIOR_PSEUDO_GAMES = 20
+
+
+def _prior_fpg(sport: Sport, rules: dict) -> dict[int, float]:
+    """{athlete_id: last completed season's fantasy points per game, damped for small samples} from the hardcoded seed."""
+    from models.fantasy import PlayerSeasonStat
+    latest: dict[int, PlayerSeasonStat] = {}
+    for r in db.session.scalars(db.select(PlayerSeasonStat).where(PlayerSeasonStat.athlete_id.in_(db.select(Athlete.id).where(Athlete.sport_id == sport.id)))):
+        if r.athlete_id not in latest or r.season > latest[r.athlete_id].season:
+            latest[r.athlete_id] = r
+    out = {}
+    for aid, r in latest.items():
+        fp = score_float({k: v for k, v in r.avg.items() if v is not None}, rules)
+        if fp is not None and r.gp:
+            out[aid] = fp * r.gp / (r.gp + 10)
+    return out
 
 
 def recompute_ranks(sport: Sport):
@@ -198,11 +241,15 @@ def recompute_ranks(sport: Sport):
             t[0] += fp
             t[1] += 1
     athletes = list(db.session.scalars(db.select(Athlete).where(Athlete.sport_id == sport.id)))
+    prior = _prior_fpg(sport, rules)
 
     def key(a: Athlete):
         eligible = bool(a.positions) and a.active
         total, gp = totals.get(a.id, [0.0, 0])
-        value = (total / gp) * (gp / (gp + 3)) if gp else -1.0
+        if a.id in prior:                       # last season's FP/G counts as PRIOR_PSEUDO_GAMES games, so this season's games take over gradually
+            value = (prior[a.id] * PRIOR_PSEUDO_GAMES + total) / (PRIOR_PSEUDO_GAMES + gp)
+        else:
+            value = (total / gp) * (gp / (gp + 3)) if gp else -1.0
         return (not eligible, -value, a.last_name or "", a.first_name or "", a.id)
 
     for rank, a in enumerate(sorted(athletes, key=key), start=1):
@@ -294,7 +341,7 @@ def sync_stats(provider: NBADataProvider, sport: Sport, counts: Counts, *, dates
         by_date.setdefault(g.game_date, []).append(g)
     date_list = sorted(by_date)
     team_by_pid = {t.provider_id: t for t in db.session.scalars(db.select(ProTeam).where(ProTeam.sport_id == sport.id, ProTeam.provider == provider.name))}
-    athletes = {a.provider_id: a for a in db.session.scalars(db.select(Athlete).where(Athlete.sport_id == sport.id, Athlete.provider == provider.name))}
+    athletes = athlete_index(sport, provider.name)
     game_by_pid = {g.provider_id: g for g in games}
     today = timeline.today()
 
@@ -459,6 +506,8 @@ def _stats_then_scores(provider, sport, counts, dates):
 
 
 def _after_stats(sport: Sport, counts: Counts):
+    from fantaball.nba.seed import apply_nba_ids
+    apply_nba_ids(sport)
     """Recalculate fantasy scores for changed stats, re-score affected league days, refresh ranks."""
     from fantaball.nba import league_sync, scoring_service
     if counts.changed_stat_ids:
@@ -521,6 +570,10 @@ def job_daily(provider, triggered_by="schedule"):
                 db.session.rollback()
                 counts.steps.append({"name": name, "status": "failed", "error": exc.message})
                 counts.errors.append(f"{name}: {exc.message}")
+            except OSError as exc:                      # an outage of a side source (e.g. the injury report) must not fail the whole daily job
+                db.session.rollback()
+                counts.steps.append({"name": name, "status": "failed", "error": str(exc)})
+                counts.notes.append(f"{name}: {exc}")
 
         last_ref = db.session.scalar(db.select(db.func.max(DataSyncRun.finished_at)).where(
             DataSyncRun.provider == provider.name, DataSyncRun.job_type == "teams_players", DataSyncRun.status == "success"))
@@ -528,13 +581,22 @@ def job_daily(provider, triggered_by="schedule"):
             step("teams_players", lambda: sync_teams_and_players(provider, sport, counts))
         today = timeline.today()
         back, ahead = provider.daily_window
-        if sport.season_start is None or today.weekday() == 0:      # the whole season once to anchor it, then every Monday
+        stale = db.session.scalar(db.select(db.func.count(ProGame.id)).where(
+            ProGame.sport_id == sport.id, ProGame.postseason.is_(False), ProGame.status.in_(("scheduled", "in_progress")), ProGame.game_date < today - timedelta(days=back)))
+        # the whole season once to anchor it, then every Monday - and whenever games older than the daily window are still not final
+        # (the window never revisits them, so a missed result would otherwise stay missing for good)
+        if sport.season_start is None or today.weekday() == 0 or stale:
             step("schedule", lambda: sync_games(provider, sport, counts, season=sport.season or nba_config.current_season(current_app.config)))
         else:
             step("schedule", lambda: sync_games(provider, sport, counts, start=today - timedelta(days=back), end=today + timedelta(days=ahead)))
         step("stats", lambda: sync_stats(provider, sport, counts))
         if not counts.blocked and not any(e.startswith("stats") for e in counts.errors):
             step("corrections", lambda: sync_corrections(provider, sport, counts))
+        if not current_app.config.get("TESTING") or current_app.config.get("NBA_INJURY_FETCHER"):
+            def injuries():
+                from fantaball.nba import injuries as inj
+                return inj.sync_injuries(sport)
+            step("injuries", injuries)
         step("scores", lambda: (_after_stats(sport, counts), "scores and leagues updated")[1])
         return f"daily sync {today}"
     return run_job(provider, "daily", fn, triggered_by=triggered_by)

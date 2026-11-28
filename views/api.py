@@ -5,7 +5,7 @@ from datetime import timedelta
 from flask import current_app, request
 
 from root import app, db
-from models.fantasy import Activity, Athlete, FantasyTeam, League, Matchup, PlayerTransaction, ProGame, ProTeam, RosterSlot, TradeOffer
+from models.fantasy import Activity, Athlete, FantasyTeam, League, Matchup, PlayerSeasonStat, PlayerTransaction, ProGame, ProTeam, RosterSlot, TradeOffer
 from fantaball import gm as gm_svc
 from fantaball import leagues as league_svc
 from fantaball import matchups as matchup_svc
@@ -13,7 +13,7 @@ from fantaball import stats as stats_svc
 from fantaball import transactions as tx
 from fantaball.errors import bad_request, conflict, forbidden, not_found
 from fantaball.pool import pool_query
-from fantaball.lineups import auto_set_lineup, set_lineup, team_slots
+from fantaball.lineups import auto_set_lineup, max_roster_size, set_lineup, team_slots
 from fantaball.sports import PLAYABLE_SPORTS, SPORTS
 from fantaball import timeline
 from fantaball.scoring import score_float
@@ -30,6 +30,9 @@ def health(me):
 @api("/me")
 def get_me(me):
     jwt_cfg = current_app.extensions.get("jwtauthmanager")
+    from fantaball.auth_session import login_mode
+    if login_mode():
+        return dict(id=me.id, email=me.email, display_name=me.display_name, auth_mode="login", logout_url=None, is_admin=is_admin(me))
     local_login = bool(jwt_cfg and jwt_cfg.dummy_user_if_no_proxy and not jwt_cfg.is_behind_proxy())
     return dict(id=me.id, email=me.email, display_name=me.display_name, auth_mode="local" if local_login else "sso",
                 logout_url=None if local_login else jwt_cfg.logout_path, is_admin=is_admin(me))
@@ -112,6 +115,15 @@ def league_update(me, league_id):
     return league_detail.__wrapped__(me, league_id)
 
 
+@api("/leagues/<int:league_id>", methods=("DELETE",))
+def league_delete(me, league_id):
+    lg = db.session.get(League, league_id)
+    if lg is None:
+        raise not_found("League not found")
+    league_svc.delete_league(me, lg, is_admin=is_admin(me))
+    return dict(deleted=league_id)
+
+
 @api("/leagues/<int:league_id>/team-name", methods=("PATCH",))
 def rename_team(me, league_id):
     lg, team = league_svc.membership(me, league_id)
@@ -135,7 +147,7 @@ def _roster_payload(lg: League, me, team: FantasyTeam) -> dict:
     layout = [s for s, c in lg.roster_config for _ in range(c)]
     sp = SPORTS[lg.sport.code]
     return dict(team=team_json(team, me), league=league_json(lg, me, team), slots=layout, players=rows, auto_lineup=team.auto_lineup,
-                slot_positions=sp["slot_positions"], gm=gm, week=ctx.week, week_last_day=ctx.week_last)
+                slot_positions=sp["slot_positions"], roster_limit=max_roster_size(lg, [s.athlete for s in slots]), gm=gm, week=ctx.week, week_last_day=ctx.week_last)
 
 
 @api("/leagues/<int:league_id>/team")
@@ -252,7 +264,11 @@ def player_profile_payload(ctx: AthleteContext, a: Athlete) -> dict:
         if g and a.pro_team_id in (g.home_team_id, g.away_team_id):
             entry["opponent"] = teams[g.away_team_id if g.home_team_id == a.pro_team_id else g.home_team_id]
             entry["home"] = g.home_team_id == a.pro_team_id
-    return dict(player=ctx.row(a), game_log=log[::-1], upcoming=upcoming_games(ctx.sport, a.pro_team_id, ctx.day, 7),
+    prior = db.session.scalar(db.select(PlayerSeasonStat).where(PlayerSeasonStat.athlete_id == a.id).order_by(PlayerSeasonStat.season.desc()))
+    last_season = None if prior is None else dict(
+        season=prior.season, label=f"{prior.season}-{str(prior.season + 1)[2:]}", gp=prior.gp, gs=prior.gs, avg=prior.avg, source=prior.source,
+        fpg=fantasy_points(ctx.sport, {k: v for k, v in prior.avg.items() if v is not None}, ctx.rules))
+    return dict(player=ctx.row(a), game_log=log[::-1], upcoming=upcoming_games(ctx.sport, a.pro_team_id, ctx.day, 7), last_season=last_season,
                 stat_labels=SPORTS[ctx.sport.code]["stats"], injury_window=dict(start=a.injury_start, end=a.injury_end, note=a.injury_note))
 
 

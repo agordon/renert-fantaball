@@ -4,7 +4,7 @@ from root import db
 from models.fantasy import Athlete, FantasyTeam, League, PlayerTransaction, RosterSlot, TradeItem, TradeOffer, utcnow
 from fantaball.errors import ApiError, bad_request, conflict, forbidden, not_found
 from fantaball.leagues import log_activity
-from fantaball.lineups import auto_set_lineup, owner_map, place_new_players, roster_capacity, team_slots
+from fantaball.lineups import auto_set_lineup, max_roster_size, owner_map, place_new_players, roster_capacity, team_slots
 
 
 def _require_active(league: League):
@@ -29,8 +29,9 @@ def add_drop(league: League, team: FantasyTeam, add_id: int | None, drop_id: int
             raise not_found("Player not found")
         if add_id in owner_map(league.id):
             raise conflict(f"{add_athlete.name} is already on a team in this league")
-        if len(slots) - (1 if drop_slot else 0) + 1 > roster_capacity(league):
-            raise conflict("Your roster is full - choose a player to drop")
+        after = [s.athlete for aid, s in slots.items() if aid != drop_id] + [add_athlete]
+        if len(after) > max_roster_size(league, after):
+            raise conflict("Your roster is full - choose a player to drop (the injured-reserve spot only holds an injured player)")
 
     day = league.current_day
     keep_slot = drop_slot.slot if drop_slot else None

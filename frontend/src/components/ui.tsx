@@ -36,10 +36,25 @@ export function Badge({ children, tone = "neutral", className, title }: { childr
   return <span title={title} className={cn("inline-flex items-center rounded border px-1.5 py-0.5 text-[11px] font-medium leading-none", t, className)}>{children}</span>;
 }
 
+/** Player headshot from NBA.com, with an initials circle when there is no photo or it fails to load. */
+export function Avatar({ name, photo, size = 36, className }: { name: string; photo?: string | null; size?: number; className?: string }) {
+  const [failed, setFailed] = React.useState(false);
+  React.useEffect(() => setFailed(false), [photo]);
+  const initials = name.split(" ").filter(Boolean).map((w) => w[0]).slice(0, 2).join("").toUpperCase();
+  return (
+    <span className={cn("relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full bg-panel2 text-[11px] font-semibold text-ink3 ring-1 ring-line", className)} style={{ width: size, height: size }} aria-hidden>
+      {photo && !failed
+        // eslint-disable-next-line @next/next/no-img-element
+        ? <img src={photo} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)} className="h-full w-full object-cover object-top" />
+        : initials}
+    </span>
+  );
+}
+
 export const PosBadge = ({ positions }: { positions: string }) => <span className="num text-[11px] text-ink3">{positions.replace(",", "/")}</span>;
 export function InjuryBadge({ status, note }: { status: string; note?: string | null }) {
   if (status === "HEALTHY") return null;
-  return <Badge tone={status === "OUT" ? "bad" : "amber"} className="ml-1.5">{status}{note ? ` · ${note}` : ""}</Badge>;
+  return <Badge tone={status === "OUT" ? "bad" : "amber"} className="ml-1.5" title={note ?? undefined}>{status === "OUT" ? "OUT" : "DTD"}{note ? ` · ${note}` : ""}</Badge>;
 }
 
 export function Stat({ label, value, sub, tone }: { label: string; value: React.ReactNode; sub?: React.ReactNode; tone?: "good" | "bad" }) {

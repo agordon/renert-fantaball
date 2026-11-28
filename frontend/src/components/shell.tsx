@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 import { useApiData, useApp } from "@/lib/league-context";
 import type { SportInfo } from "@/lib/api-types";
 import { ErrorBox, Spinner } from "@/components/ui";
+import { fetchAuthConfig, LoginScreen } from "@/components/login";
 
 const NAV = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
@@ -66,11 +67,14 @@ function Brand() {
 }
 
 export function Shell({ children }: { children: React.ReactNode }) {
-  const { me, loading, error, reload } = useApp();
+  const { me, loading, error, reload, needsLogin } = useApp();
+  const [authCfg, setAuthCfg] = React.useState<Awaited<ReturnType<typeof fetchAuthConfig>>>(null);
+  React.useEffect(() => { if (needsLogin) fetchAuthConfig().then(setAuthCfg); }, [needsLogin]);
   const [open, setOpen] = React.useState(false);
   const path = usePathname();
   React.useEffect(() => setOpen(false), [path]);
 
+  if (needsLogin) return authCfg ? <LoginScreen config={authCfg} onDone={reload} /> : <div className="grid min-h-screen place-items-center"><Spinner /></div>;
   return (
     <div className="min-h-screen lg:grid lg:grid-cols-[232px_1fr]">
       <aside className="sticky top-0 hidden h-screen flex-col border-r border-line bg-panel/60 lg:flex">
@@ -102,14 +106,16 @@ export function Shell({ children }: { children: React.ReactNode }) {
 }
 
 function UserBox({ me }: { me: ReturnType<typeof useApp>["me"] }) {
+  const { signOut } = useApp();
   if (!me) return null;
   return (
     <div className="flex items-center gap-2.5 border-t border-line px-4 py-3">
       <div className="grid h-8 w-8 place-items-center rounded-full bg-panel2 text-sm font-semibold text-teal">{me.display_name[0]?.toUpperCase()}</div>
       <div className="min-w-0 flex-1">
         <div className="truncate text-sm">{me.display_name}</div>
-        <div className="text-[11px] text-ink3">{me.auth_mode === "local" ? "Local login" : "Signed in"}</div>
+        <div className="truncate text-[11px] text-ink3">{me.auth_mode === "local" ? "Local login" : me.email}</div>
       </div>
+      {me.auth_mode === "login" && <button onClick={signOut} aria-label="Sign out" className="rounded p-1.5 text-ink3 hover:bg-panel2 hover:text-ink"><LogOut className="h-4 w-4" /></button>}
       {me.logout_url && <a href={me.logout_url} aria-label="Log out" className="rounded p-1.5 text-ink3 hover:bg-panel2 hover:text-ink"><LogOut className="h-4 w-4" /></a>}
     </div>
   );

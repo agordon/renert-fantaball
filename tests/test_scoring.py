@@ -62,3 +62,11 @@ def test_rules_hash_identifies_identical_weights():
     a = rules_hash({"pts": 1, "reb": 1.2})
     assert a == rules_hash({"reb": 1.2, "pts": 1.0})                         # order / int-vs-float do not matter
     assert a != rules_hash({"pts": 1, "reb": 1.3})
+
+
+def test_fgm_and_ftm_are_scoring_categories():
+    from fantaball.scoring import score_float, validate_rules
+    rules = validate_rules("nba", {"pts": 1.0, "fgm": 0.5, "ftm": 0.25})
+    assert score_float({"pts": 20, "fgm": 8, "ftm": 4}, rules) == 25.0
+    assert score_float({"pts": 20, "fgm": 8}, rules) is None               # a needed stat that was not reported is never treated as 0
+    assert score_float({"pts": 20}, validate_rules("nba", {"pts": 1.0, "fgm": 0.0})) == 20.0   # weight 0 = category not used

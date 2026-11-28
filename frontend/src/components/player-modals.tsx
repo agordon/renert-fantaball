@@ -7,7 +7,7 @@ import { useAction } from "@/lib/use-action";
 import { fmt } from "@/lib/utils";
 import type { Player } from "@/lib/types";
 import type { GameLogEntry, RuleSetInfo } from "@/lib/api-types";
-import { Badge, Button, InjuryBadge, Modal, PosBadge, DataBadge, Select, Spinner } from "@/components/ui";
+import { Avatar, Badge, Button, InjuryBadge, Modal, PosBadge, DataBadge, Select, Spinner } from "@/components/ui";
 
 const tip = { background: "#1a2028", border: "1px solid #252d38", borderRadius: 6, fontSize: 12 };
 
@@ -18,6 +18,7 @@ interface Profile {
   stat_labels: Record<string, string>;
   rulesets: RuleSetInfo[];
   ruleset_id: number;
+  last_season?: { label: string; gp: number | null; avg: Record<string, number | null>; fpg: number | null; source: string | null } | null;
 }
 
 /**
@@ -46,7 +47,8 @@ export function PlayerProfile({ id, onClose, sport }: { id: number | null; onClo
     <Modal open={id !== null} onOpenChange={(o) => !o && onClose()} title={p ? p.name : "Player"} wide>
       {!d ? <Spinner /> : "error" in d ? <p className="text-bad">{d.error}</p> : p && ok && (
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center gap-2 text-sm text-ink2">
+          <div className="flex flex-wrap items-center gap-3 text-sm text-ink2">
+            <Avatar name={p.name} photo={p.photo} size={88} className="text-xl" />
             <PosBadge positions={p.positions} /><span>{p.team_name}</span>{p.age != null && <span>· age {p.age}</span>}
             {p.height && <span>· {p.height}{p.weight ? `, ${p.weight} lb` : ""}</span>}
             <InjuryBadge status={p.injury} note={p.injury_note} />
@@ -64,7 +66,13 @@ export function PlayerProfile({ id, onClose, sport }: { id: number | null; onClo
               <div key={l as string} className="rounded-md border border-line bg-panel2 p-2.5"><div className="text-[11px] text-ink3">{l}</div><div className="num text-lg font-semibold">{v}</div></div>
             ))}
           </div>
-          {p.gp === 0 && <p className="text-sm text-ink3">No game statistics have been imported for this player yet.</p>}
+          {ok.last_season && (
+            <div className="rounded-md border border-line bg-panel2 p-2.5 text-xs text-ink2">
+              <div className="mb-1 flex items-center justify-between"><span className="font-semibold uppercase tracking-wider text-ink3">Last season · {ok.last_season.label}</span>
+                <span className="text-ink3">{ok.last_season.gp ?? "-"} GP · {ok.last_season.fpg != null ? <b className="num text-teal">{ok.last_season.fpg.toFixed(1)} FP/G</b> : "FP/G n/a"}</span></div>
+              <div className="flex flex-wrap gap-x-4 gap-y-1">{Object.entries(labels).map(([k, l]) => <span key={k}>{l} <b className="num text-ink">{ok.last_season!.avg[k] != null ? ok.last_season!.avg[k]!.toFixed(1) : "-"}</b></span>)}</div>
+            </div>)}
+          {p.gp === 0 && <p className="text-sm text-ink3">No game statistics have been imported for this player this season yet.</p>}
           <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-ink2">
             {Object.entries(labels).map(([k, l]) => <span key={k}>{l} <b className="num text-ink">{p.avg[k] !== undefined ? p.avg[k].toFixed(1) : "-"}</b></span>)}
           </div>
@@ -102,33 +110,46 @@ export function PlayerProfile({ id, onClose, sport }: { id: number | null; onClo
   );
 }
 
-/** Add a free agent; if the roster is full the user picks who to drop. */
+/** Add a free agent. With a full roster the lowest-projected player is preselected as the drop; tap any row to change it. */
 export function AddPlayerModal({ player, onClose, onDone }: { player: Player | null; onClose: () => void; onDone: () => void }) {
   const { league, reload } = useApp();
   const [roster, setRoster] = React.useState<Player[] | null>(null);
-  const [capacity, setCapacity] = React.useState(0);
-  const [drop, setDrop] = React.useState<number | "">("");
+  const [limit, setLimit] = React.useState(0);
+  const [drop, setDrop] = React.useState<number | null>(null);
   const { busy, error, run, setError } = useAction();
   React.useEffect(() => {
-    setRoster(null); setDrop(""); setError(null);
-    if (player && league) api<{ players: Player[]; slots: string[] }>(`/leagues/${league.id}/team`).then((t) => { setRoster(t.players); setCapacity(t.slots.length); });
+    setRoster(null); setDrop(null); setError(null);
+    if (player && league) api<{ players: Player[]; slots: string[]; roster_limit: number }>(`/leagues/${league.id}/team`).then((t) => {
+      // the injured-reserve slot only has room for an injured player, so a healthy roster holds one fewer than the slot count
+      const irSlots = t.slots.filter((x) => x === "IR").length;
+      const injured = t.players.filter((x) => x.injury !== "HEALTHY").length;
+      const lim = t.roster_limit + (player.injury !== "HEALTHY" && injured < irSlots ? 1 : 0);
+      setRoster(t.players); setLimit(lim);
+      if (t.players.length >= lim) setDrop([...t.players].sort((a, b) => a.proj - b.proj)[0]?.id ?? null);   // sensible default
+    }).catch((e: Error) => setError(e.message));
   }, [player, league, setError]);
-  const full = roster ? roster.length >= capacity : false;
+  const full = roster ? roster.length >= limit : false;
+  const sorted = React.useMemo(() => [...(roster ?? [])].sort((a, b) => a.proj - b.proj), [roster]);
   const submit = () => run(async () => {
-    await api(`/leagues/${league!.id}/add-drop`, { method: "POST", body: { add_id: player!.id, drop_id: drop === "" ? null : drop } });
+    await api(`/leagues/${league!.id}/add-drop`, { method: "POST", body: { add_id: player!.id, drop_id: drop } });
     await reload(); onDone(); onClose();
   });
   return (
     <Modal open={player !== null} onOpenChange={(o) => !o && onClose()} title={player ? `Add ${player.name}` : ""}>
-      {!roster ? <Spinner /> : (
+      {!roster ? (error ? <p role="alert" className="text-sm text-bad">{error}</p> : <Spinner />) : (
         <div className="space-y-3">
-          <p className="text-sm text-ink2">{full ? "Your roster is full. Choose a player to drop." : "You have an open roster spot. You may also drop a player (optional)."}</p>
-          <select aria-label="Player to drop" value={drop} onChange={(e) => setDrop(e.target.value ? Number(e.target.value) : "")} className="h-9 w-full rounded-md border border-line bg-panel2 px-2 text-sm">
-            <option value="">{full ? "Select a player to drop…" : "Don't drop anyone"}</option>
-            {[...roster].sort((a, b) => a.proj - b.proj).map((r) => <option key={r.id} value={r.id}>{r.name} ({r.positions.replace(",", "/")}) · proj {r.proj.toFixed(1)}</option>)}
-          </select>
+          <p className="text-sm text-ink2">{full ? <>Your roster is full. <b className="text-ink">{player?.name}</b> will take the place of the player you drop:</> : "You have an open roster spot, so no one has to be dropped. You can also swap someone out:"}</p>
+          <div role="radiogroup" aria-label="Player to drop" className="max-h-64 space-y-1 overflow-y-auto">
+            {!full && <button role="radio" aria-checked={drop === null} onClick={() => setDrop(null)} className={`flex w-full items-center rounded-md border px-2.5 py-1.5 text-left text-sm ${drop === null ? "border-teal bg-teal/10" : "border-line hover:bg-panel2"}`}>Don&apos;t drop anyone</button>}
+            {sorted.map((r) => (
+              <button key={r.id} role="radio" aria-checked={drop === r.id} onClick={() => setDrop(r.id)}
+                className={`flex w-full items-center justify-between rounded-md border px-2.5 py-1.5 text-left text-sm ${drop === r.id ? "border-bad bg-bad/10" : "border-line hover:bg-panel2"}`}>
+                <span><span className="font-medium">{r.name}</span> <span className="text-xs text-ink3">{r.positions.replace(",", "/")} · {r.team}</span></span>
+                <span className="num text-xs text-ink2">proj {r.proj.toFixed(1)}</span>
+              </button>))}
+          </div>
           {error && <p role="alert" className="text-sm text-bad">{error}</p>}
-          <div className="flex justify-end gap-2"><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy || (full && drop === "")} onClick={submit}>Confirm</Button></div>
+          <div className="flex justify-end gap-2"><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy || (full && drop === null)} onClick={submit}>{drop ? "Add & drop" : "Add player"}</Button></div>
         </div>
       )}
     </Modal>

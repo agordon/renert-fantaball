@@ -10,7 +10,7 @@ from flask import current_app
 from flask.cli import AppGroup
 
 from root import db
-from models.fantasy import DataSyncRun, Sport
+from models.fantasy import DataSyncRun, ProTeam, Sport
 from fantaball.errors import ApiError
 from fantaball.nba import config as nba_config
 from fantaball.nba import ingest
@@ -124,6 +124,66 @@ def bootstrap_cmd(season):
     sys.exit(0 if ok else 1)
 
 
+@nba.command("load-seed")
+@click.option("--file", "path", type=click.Path(exists=True, dir_okay=False), default=None, help="Seed JSON (default: the bundled 2025-26 per-game averages)")
+def load_seed_cmd(path):
+    """Load last season's hardcoded player stats (no API requests). Run after `npm run sync` has imported the teams."""
+    from fantaball.nba import seed
+    sport = ingest.ensure_sport(_provider())
+    if not db.session.scalar(db.select(db.func.count(ProTeam.id)).where(ProTeam.sport_id == sport.id)):
+        raise click.UsageError("No teams yet - run `npm run sync` (or `nba bootstrap`) first.")
+    c = seed.load_seed(sport, path or seed.DEFAULT_FILE)
+    click.echo(f"{c['players']} seed players: {c['matched']} matched existing, {c['created']} created, {c['stats']} stat rows added, {c['skipped_no_team']} skipped (team not found)")
+
+
+@nba.command("dedupe-players")
+def dedupe_cmd():
+    """Merge players the provider reported under several ids, then re-apply the hardcoded last-season data (positions, ranks)."""
+    from fantaball.nba import dedupe, seed
+    sport = db.session.scalar(db.select(Sport).where(Sport.code == "nba"))
+    if sport is None:
+        raise click.UsageError("No NBA data yet.")
+    r = dedupe.merge_duplicate_players(sport)
+    c = seed.load_seed(sport)
+    fixed = dedupe.repair_lineups(sport)
+    click.echo(f"merged {r['groups']} duplicate groups ({r['removed']} extra rows removed); seed re-applied ({c['matched']} matched, {c['created']} created); {fixed} lineup(s) repaired")
+    for line in r.get("repicked", []):
+        click.echo("  draft: " + line)
+    if r["skipped"]:
+        click.secho("Left alone (would put one player on two teams of a league): " + ", ".join(r["skipped"]), fg="yellow")
+
+
+@nba.command("backfill-league")
+@click.option("--league", "league_id", type=int, required=True)
+def backfill_league_cmd(league_id):
+    """Add the points players earned earlier in the league's first week (for a league drafted before this feature existed)."""
+    from models.fantasy import DailyScore, League
+    from fantaball import draft as draft_svc, stats as stats_svc
+    from fantaball.sports import SPORTS
+    lg = db.session.get(League, league_id)
+    if lg is None or lg.status != "active":
+        raise click.UsageError("No active league with that id")
+    if db.session.scalar(db.select(db.func.count(DailyScore.id)).where(DailyScore.league_id == lg.id)):
+        raise click.UsageError("This league already has scored days - nothing to backfill")
+    dpw = SPORTS[lg.sport.code]["days_per_week"]
+    start, _ = stats_svc.week_bounds(lg.first_week or 1, dpw)
+    lg.current_day = start - 1
+    db.session.flush()
+    last = draft_svc.replay_completed_days(lg, start, lg.first_week or 1)
+    db.session.commit()
+    click.echo(f"League {lg.name}: scored through day {last} (week {lg.first_week} starts on day {start}).")
+
+
+@nba.command("injuries")
+def injuries_cmd():
+    """Refresh who is injured (and clear players who are back) from the public injury report. Uses no API quota."""
+    from fantaball.nba import injuries
+    sport = db.session.scalar(db.select(Sport).where(Sport.code == "nba"))
+    if sport is None:
+        raise click.UsageError("No NBA data yet.")
+    click.echo(injuries.sync_injuries(sport))
+
+
 @nba.command("purge-data")
 @click.option("--yes", is_flag=True, help="Confirm deleting all imported NBA rows (only allowed while no league uses them)")
 def purge_cmd(yes):
@@ -142,5 +202,43 @@ def purge_cmd(yes):
     click.echo("Purged.")
 
 
+@click.group("users", cls=AppGroup, help="Username + password accounts for multi-user mode.")
+def users():
+    pass
+
+
+@users.command("create")
+@click.option("--username", required=True)
+@click.option("--email", default=None, help="Attach the account to an EXISTING manager (keeps their leagues), e.g. john.doe@example.com")
+@click.password_option(confirmation_prompt=True, help="The password (prompted, never echoed)")
+def users_create(username, email, password):
+    """Create (or reset the password of) a login. With --email the account owns that existing manager's leagues."""
+    from werkzeug.security import generate_password_hash
+    from models.fantasy import Manager, UserAccount
+    from fantaball import auth_session as sess
+    username = sess.clean_username(username)
+    password = sess.check_password(password)
+    acct = db.session.scalar(db.select(UserAccount).where(UserAccount.username == username))
+    if acct:
+        acct.password_hash = generate_password_hash(password)
+        db.session.commit()
+        click.echo(f"Password reset for {username}.")
+        return
+    if email:
+        mgr = db.session.scalar(db.select(Manager).where(Manager.email == email.strip().lower()))
+        if mgr is None:
+            raise click.UsageError(f"No existing manager with email {email}")
+        if db.session.scalar(db.select(UserAccount.id).where(UserAccount.manager_id == mgr.id)):
+            raise click.UsageError("That manager already has a login")
+    else:
+        mgr = Manager(email=sess.account_email(username), display_name=username)
+        db.session.add(mgr)
+        db.session.flush()
+    db.session.add(UserAccount(manager_id=mgr.id, username=username, password_hash=generate_password_hash(password)))
+    db.session.commit()
+    click.echo(f"Account {username} created (manager {mgr.email}).")
+
+
 def register(app):
+    app.cli.add_command(users)
     app.cli.add_command(nba)

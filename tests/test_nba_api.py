@@ -181,4 +181,4 @@ def test_legacy_database_is_migrated_and_simulated_data_removed(tmp_path):
     assert out.returncode == 0, out.stderr[-2000:]
     sports, cfg, leagues, version = json.loads(out.stdout.strip().splitlines()[-1])
     assert sports == [] and cfg == [] and leagues == []              # the old SIMULATED data (sport, league, rules) was removed
-    assert version == [["0003"]]
+    assert version == [["0005"]]

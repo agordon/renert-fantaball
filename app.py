@@ -55,6 +55,7 @@ JWTAuthManager(app)
 # Importing the view modules registers their routes (@app.route) with the app
 import views.index  # noqa: E402, F401
 import views.api  # noqa: E402, F401  (FantaBall REST API, /api/...)
+import views.api_auth  # noqa: E402, F401  (sign-in endpoints for multi-user mode)
 
 BASELINE_REVISION = "0001"
 
